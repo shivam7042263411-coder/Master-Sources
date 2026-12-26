@@ -81,7 +81,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.16",
+  version: "1.1.17",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -200,6 +200,7 @@ async function mapIds(source, value) {
         mal: Number(mappings.mal_id) || 0,
         kitsu: Number(mappings.kitsu_id) || 0,
         episodes: (body && body.episodes) || {},
+        episodeCount: Number(body && body.episodeCount) || 0,
         titles: titlesFrom(body)
       };
     }
@@ -215,8 +216,9 @@ async function mapIds(source, value) {
       return {
         anilist: Number(body.anilist),
         mal: Number(body.myanimelist) || 0,
-        kitsu: 0,
+        kitsu: Number(body.kitsu) || 0,
         episodes: {},
+        episodeCount: 0,
         titles: []
       };
     }
@@ -226,16 +228,26 @@ async function mapIds(source, value) {
 
 // TMDB puts every anime season behind one show id, while AniList (and Reanime)
 // key each season separately. ani.zip's TMDB lookup can pick any AniList entry
-// sharing that id (Black Clover's TMDB id points at its OVA), so use the
-// community anime-lists table to map TMDB show + season to an AniDB id first.
-// The table is cached at the edge and parsed once per Worker isolate.
+// sharing that id (Black Clover's TMDB id points at its OVA), and TMDB/IMDb can
+// also merge split cours into one season (episode_offset in the table marks
+// where each later entry starts). Use the community anime-lists table to map
+// show + season + episode to an AniDB id first. The table is cached at the edge
+// and parsed once per Worker isolate.
 const FRIBB = "https://cdn.jsdelivr.net/gh/Fribb/anime-lists@master/anime-lists-reduced.json";
 const FRIBB_CACHE_KEY = "https://anime-lists.internal/tmdb-seasons";
-let tmdbSeasonIndexPromise = null;
+let seasonIndexPromise = null;
 
-function loadTmdbSeasonIndex() {
-  if (!tmdbSeasonIndexPromise) {
-    tmdbSeasonIndexPromise = (async () => {
+function addSeasonEntry(index, key, anidb, offset) {
+  if (!index.has(key)) index.set(key, []);
+  const entries = index.get(key);
+  if (!entries.some((entry) => entry.anidb === anidb && entry.offset === offset)) {
+    entries.push({ anidb, offset });
+  }
+}
+
+function loadSeasonIndex() {
+  if (!seasonIndexPromise) {
+    seasonIndexPromise = (async () => {
       const cache = edgeCache();
       let text = "";
       if (cache) {
@@ -255,40 +267,70 @@ function loadTmdbSeasonIndex() {
             .catch(() => {});
         }
       }
-      const index = new Map();
+      const tmdb = new Map();
+      const tvdb = new Map();
       for (const row of JSON.parse(text)) {
-        const tv = row && row.themoviedb_id && row.themoviedb_id.tv;
-        const season = row && row.season && row.season.tmdb;
-        if (tv == null || season == null || !row.anidb_id) continue;
-        const key = Number(tv) + ":" + Number(season);
+        if (!row || !row.anidb_id) continue;
         const anidb = Number(row.anidb_id);
-        if (!index.has(key)) index.set(key, anidb);
-        else if (index.get(key) !== anidb) index.set(key, null);
+        const season = row.season || {};
+        const tmdbShow = row.themoviedb_id && row.themoviedb_id.tv;
+        if (tmdbShow != null && season.tmdb != null) {
+          addSeasonEntry(
+            tmdb,
+            Number(tmdbShow) + ":" + Number(season.tmdb),
+            anidb,
+            Number(row.episode_offset && row.episode_offset.tmdb) || 0
+          );
+        }
+        if (row.tvdb_id != null && season.tvdb != null) {
+          addSeasonEntry(
+            tvdb,
+            Number(row.tvdb_id) + ":" + Number(season.tvdb),
+            anidb,
+            Number(row.episode_offset && row.episode_offset.tvdb) || 0
+          );
+        }
       }
-      return index;
+      return { tmdb, tvdb };
     })().catch((e) => {
-      tmdbSeasonIndexPromise = null;
+      seasonIndexPromise = null;
       throw e;
     });
   }
-  return tmdbSeasonIndexPromise;
+  return seasonIndexPromise;
 }
 
-async function mapTmdbSeason(tmdbId, season) {
+// Pick the entry whose offset starts at or before this episode. A later
+// entry's offset is the number of episodes before it in the merged season:
+// offset 13 means episode 14 is that entry's episode 1. Ambiguous offsets
+// (several unrelated entries sharing one start) resolve to null, never a guess.
+function pickSeasonEntry(entries, episode) {
+  if (!entries || !entries.length) return null;
+  const number = episode > 0 ? episode : 1;
+  let offset = -1;
+  for (const entry of entries) {
+    if (entry.offset < number && entry.offset > offset) offset = entry.offset;
+  }
+  if (offset < 0) return null;
+  const atOffset = entries.filter((entry) => entry.offset === offset);
+  const anidbs = new Set(atOffset.map((entry) => entry.anidb));
+  if (anidbs.size !== 1) return null;
+  return { anidb: atOffset[0].anidb, episode: number - offset };
+}
+
+async function mapSeasonEntry(source, showId, season, episode) {
   try {
-    const index = await loadTmdbSeasonIndex();
-    const anidb = index.get(Number(tmdbId) + ":" + Number(season));
-    if (!anidb) return null;
-    const body = await requestJson(ANIZIP + "?anidb_id=" + anidb);
-    const mappings = body && body.mappings;
-    if (!mappings || !mappings.anilist_id) return null;
-    return {
-      anilist: Number(mappings.anilist_id),
-      mal: Number(mappings.mal_id) || 0,
-      kitsu: Number(mappings.kitsu_id) || 0,
-      episodes: (body && body.episodes) || {},
-      titles: titlesFrom(body)
-    };
+    const index = await loadSeasonIndex();
+    const entries = (
+      source === "tmdb"
+        ? index.tmdb.get(Number(showId) + ":" + Number(season))
+        : index.tvdb.get(Number(showId) + ":" + Number(season))
+    );
+    const picked = pickSeasonEntry(entries, episode);
+    if (!picked) return null;
+    const mapped = await mapIds("anidb", String(picked.anidb));
+    if (!mapped || !mapped.anilist) return null;
+    return { ...mapped, episode: picked.episode };
   } catch (e) {
     return null;
   }
@@ -359,6 +401,26 @@ async function resolveSeason(mapping, season, episode) {
     if (!current || !current.anilist) return null;
   }
   return current;
+}
+
+// Combined-numbering catalogues (IMDb, some Kitsu/MAL entries) can number split
+// cours continuously: episode 14 of a 13-episode entry is episode 1 of its
+// sequel. Walk Kitsu sequels subtracting each part's episode count only when
+// the requested episode is actually past the current part.
+async function overflowEpisode(mapping, episode) {
+  let current = mapping;
+  let ep = episode;
+  for (let step = 0; step < 10; step++) {
+    const count = Number(current.episodeCount) || 0;
+    if (!count || ep <= count) return { mapping: current, episode: ep };
+    const next = await nextSeason(current.kitsu);
+    if (!next) return null;
+    const mapped = await mapIds("kitsu", next);
+    if (!mapped || !mapped.anilist) return null;
+    ep -= count;
+    current = mapped;
+  }
+  return null;
 }
 
 // One request returns every mirror; sub and dub mirrors repeat the same aid, so
@@ -760,19 +822,24 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
   const episode = parsed.episode > 0 ? parsed.episode : 1;
   const season = parsed.seasonGiven ? parsed.season : 1;
 
-  // TMDB puts every anime season behind one show id, and ani.zip's lookup can
-  // return a sibling entry sharing that id. Prefer the season-aware table.
+  // TMDB/TVDB put every anime season behind one show id, and ani.zip's lookup
+  // can return a sibling entry sharing that id. Prefer the season-aware table,
+  // including its episode offsets for split cours merged into one season.
   let mapping = null;
   let resolved = null;
-  if (parsed.source === "tmdb" && mediaType !== "movie") {
-    mapping = await mapTmdbSeason(parsed.value, season);
-    if (mapping) resolved = mapping;
+  let playEpisode = episode;
+  if ((parsed.source === "tmdb" || parsed.source === "tvdb") && mediaType !== "movie") {
+    mapping = await mapSeasonEntry(parsed.source, parsed.value, season, episode);
+    if (mapping) {
+      resolved = mapping;
+      playEpisode = mapping.episode || episode;
+    }
   }
   if (!resolved) {
     // An AniList id is already what Reanime keys on; skip the mapping hop.
     mapping =
       parsed.source === "anilist"
-        ? { anilist: Number(parsed.value), mal: 0, kitsu: 0, episodes: {} }
+        ? { anilist: Number(parsed.value), mal: 0, kitsu: 0, episodes: {}, episodeCount: 0 }
         : await mapIds(parsed.source, parsed.value);
     if (!mapping || !mapping.anilist) return [];
     // A season that cannot be resolved must not fall back to season 1: that is a
@@ -780,6 +847,10 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
     resolved = await resolveSeason(mapping, season, episode);
   }
   if (!resolved) return [];
+  const overflow = await overflowEpisode(resolved, playEpisode);
+  if (!overflow) return [];
+  resolved = overflow.mapping;
+  playEpisode = overflow.episode;
 
   const anilistId = resolved.anilist;
   const malId = resolved.mal || mapping.mal;
@@ -794,8 +865,8 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
       : subdlKey(env) ? await aniZipTitles(anilistId).catch(() => []) : [];
 
   const [reanime, subdl] = await Promise.all([
-    reanimeTracks(anilistId, malId, episode).catch(() => []),
-    subdlTracks(titles, mediaType, season, episode, env).catch(() => [])
+    reanimeTracks(anilistId, malId, playEpisode).catch(() => []),
+    subdlTracks(titles, mediaType, season, playEpisode, env).catch(() => [])
   ]);
 
   const out = reanime.map((track) => {

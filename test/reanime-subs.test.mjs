@@ -246,26 +246,48 @@ test("maps a TMDB season through the season table instead of a shared TMDB id", 
   const seasonTable = [
     { anidb_id: 12351, themoviedb_id: { tv: 73223 }, season: { tmdb: 0, tvdb: 0 } },
     { anidb_id: 12665, themoviedb_id: { tv: 73223 }, season: { tmdb: 1, tvdb: 1 } },
-    { anidb_id: 19433, themoviedb_id: { tv: 73223 }, season: { tmdb: 2, tvdb: 2 } }
+    { anidb_id: 19433, themoviedb_id: { tv: 73223 }, season: { tmdb: 2, tvdb: 2 } },
+    { anidb_id: 18811, themoviedb_id: { tv: 261343 }, tvdb_id: 453057, season: { tmdb: 1, tvdb: 1 } },
+    {
+      anidb_id: 20240,
+      themoviedb_id: { tv: 261343 },
+      tvdb_id: 453057,
+      season: { tmdb: 1, tvdb: 2 },
+      episode_offset: { tmdb: 13 }
+    }
   ];
   const mock = mockFetch([
     { match: "anime-lists-reduced.json", response: () => json(seasonTable) },
     {
       match: "api.ani.zip",
-      response: (target) =>
-        target.includes("anidb_id=19433")
-          ? json({
-              mappings: { anilist_id: 195604, mal_id: 61967, kitsu_id: 50024 },
-              episodes: {},
-              titles: { en: "Black Clover Second Season" }
-            })
-          : json({ mappings: { anilist_id: 87528, mal_id: 33950, kitsu_id: 12625 }, episodes: {} })
+      response: (target) => {
+        if (target.includes("anidb_id=19433")) {
+          return json({
+            mappings: { anilist_id: 195604, mal_id: 61967, kitsu_id: 50024 },
+            episodes: {},
+            titles: { en: "Black Clover Second Season" }
+          });
+        }
+        if (target.includes("anidb_id=20240")) {
+          return json({ mappings: { anidb_id: 20240 }, episodes: {}, episodeCount: 11 });
+        }
+        return json({ mappings: { anilist_id: 87528, mal_id: 33950, kitsu_id: 12625 }, episodes: {} });
+      }
+    },
+    {
+      match: "arm.haglund.dev/api/v2/ids",
+      response: () => json({ anilist: 198727, myanimelist: 62484, kitsu: 50966 })
     },
     {
       match: "reanime.cz/api/flix/195604/1",
       response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/bc?v=1" }] })
     },
-    { match: "flixcloud.cc/e/bc", response: () => embed(ASS_TRACKS) }
+    {
+      match: "reanime.cz/api/flix/198727/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/bc2?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/bc?v=1", response: () => embed(ASS_TRACKS) },
+    { match: "flixcloud.cc/e/bc2", response: () => embed(ASS_TRACKS) }
   ]);
 
   try {
@@ -279,6 +301,63 @@ test("maps a TMDB season through the season table instead of a shared TMDB id", 
     assert.ok(!mock.calls.some((call) => call.url.includes("themoviedb_id=73223")));
     assert.ok(!mock.calls.some((call) => call.url.includes("media-relationships")));
     assert.ok(mock.calls.some((call) => call.url.includes("reanime.cz/api/flix/195604/1?mal=61967")));
+
+    // TMDB merges split cours into one season: episode 14 is part 2 episode 1.
+    const split = await getSubtitles("series", "tmdb:261343:1:14", "https://addon.test");
+    assert.equal(split.length, 2);
+    assert.ok(mock.calls.some((call) => call.url.includes("api.ani.zip/mappings?anidb_id=20240")));
+    assert.ok(mock.calls.some((call) => call.url.includes("reanime.cz/api/flix/198727/1?mal=62484")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/api/flix/180082/")));
+
+    // TVDB keeps the split as season 2; the table maps it to the same entry.
+    const tvdb = await getSubtitles("series", "tvdb:453057:2:1", "https://addon.test");
+    assert.equal(tvdb.length, 2);
+    assert.ok(mock.calls.some((call) => call.url.includes("reanime.cz/api/flix/198727/1?mal=62484")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("walks the sequel chain when a combined numbering passes the part's episode count", async () => {
+  const mock = mockFetch([
+    {
+      match: "api.ani.zip",
+      response: (target) => {
+        if (target.includes("imdb_id=tt35769369")) {
+          return json({
+            mappings: { anilist_id: 180082, mal_id: 59517, kitsu_id: 49122 },
+            episodes: { 1: { seasonNumber: 1, episodeNumber: 1 } },
+            episodeCount: 13,
+            titles: { en: "Chitose Is in the Ramune Bottle" }
+          });
+        }
+        if (target.includes("kitsu_id=50966")) return new Response("Not Found", { status: 404 });
+        return json({ mappings: { anilist_id: 198727, mal_id: 62484, kitsu_id: 50966 }, episodes: {} });
+      }
+    },
+    {
+      match: "kitsu.io/api/edge/media-relationships",
+      response: () =>
+        json({
+          included: [{ type: "anime", id: "50966", attributes: { subtype: "TV", canonicalTitle: "Part 2" } }]
+        })
+    },
+    {
+      match: "arm.haglund.dev/api/v2/ids",
+      response: () => json({ anilist: 198727, myanimelist: 62484, kitsu: 50966 })
+    },
+    {
+      match: "reanime.cz/api/flix/198727/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/chi2?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/chi2", response: () => embed(ASS_TRACKS) }
+  ]);
+
+  try {
+    const subtitles = await getSubtitles("series", "tt35769369:1:14", "https://addon.test");
+    assert.equal(subtitles.length, 2);
+    assert.ok(mock.calls.some((call) => call.url.includes("reanime.cz/api/flix/198727/1?mal=62484")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/api/flix/180082/14")));
   } finally {
     mock.restore();
   }
