@@ -513,3 +513,152 @@ test("falls back to the sub stream when a Chinese anime has no dub", async () =>
     mock.restore();
   }
 });
+
+function chitoseMapping() {
+  return json({ mappings: { mal_id: 59517, anilist_id: 180082 }, episodeCount: 13 });
+}
+
+function chitoseRelations() {
+  return json({
+    data: {
+      Media: {
+        id: 180082,
+        idMal: 59517,
+        format: "TV",
+        episodes: 13,
+        relations: {
+          edges: [
+            {
+              relationType: "SEQUEL",
+              node: {
+                id: 198727,
+                idMal: 62484,
+                format: "TV",
+                episodes: 11,
+                startDate: { year: 2026, month: 10, day: 13 }
+              }
+            }
+          ]
+        }
+      }
+    }
+  });
+}
+
+// Chitose Is in the Ramune Bottle is one TMDB show (episodes 1..25) split
+// into two AniList/MAL entries (13 + 11). Episode 14 must follow the SEQUEL
+// relation to the second cour's MAL entry instead of requesting a missing 14.
+test("maps a split-cour anime episode past the first entry onto its sequel", async () => {
+  const mock = mockFetch([
+    { match: "/3/tv/261343", response: () => json({ original_language: "ja" }) },
+    { match: "themoviedb_id=261343", response: chitoseMapping },
+    { match: "graphql.anilist.co", response: chitoseRelations },
+    { match: "/stream/mal/62484/1/sub", response: () => page(180605) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/chitose/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(261343, "anime", 1, 14);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].quality, "1080p");
+    assert.ok(mock.calls.some((call) => call.url.includes("graphql.anilist.co")));
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/62484/1/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/stream/mal/59517/14/")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("maps a split-cour episode from a Kitsu id even when ARM gives no episode count", async () => {
+  const mock = mockFetch([
+    {
+      match: "arm.haglund.dev",
+      response: () => json({ themoviedb: 261343, myanimelist: 59517, anilist: 180082 })
+    },
+    { match: "/3/tv/261343", response: () => json({ original_language: "ja" }) },
+    { match: "graphql.anilist.co", response: chitoseRelations },
+    { match: "/stream/mal/62484/1/sub", response: () => page(180605) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/chitose/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams("kitsu:49122:14", "anime", 1, 14);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/62484/1/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/stream/mal/59517/14/")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("keeps an episode within the first split-cour entry without querying AniList", async () => {
+  const mock = mockFetch([
+    { match: "/3/tv/261343", response: () => json({ original_language: "ja" }) },
+    { match: "themoviedb_id=261343", response: chitoseMapping },
+    { match: "/stream/mal/59517/13/sub", response: () => page(174596) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/chitose13/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(261343, "anime", 1, 13);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/59517/13/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("graphql.anilist.co")));
+  } finally {
+    mock.restore();
+  }
+});
+
+test("adds earlier TMDB seasons before mapping a split-cour sequel", async () => {
+  const mock = mockFetch([
+    {
+      match: "/3/tv/777001",
+      response: () =>
+        json({
+          original_language: "ja",
+          seasons: [
+            { season_number: 1, episode_count: 13 },
+            { season_number: 2, episode_count: 11 }
+          ]
+        })
+    },
+    { match: "themoviedb_id=777001", response: () => json({ mappings: { mal_id: 111, anilist_id: 222 }, episodeCount: 13 }) },
+    {
+      match: "graphql.anilist.co",
+      response: () =>
+        json({
+          data: {
+            Media: {
+              id: 222,
+              idMal: 111,
+              format: "TV",
+              episodes: 13,
+              relations: {
+                edges: [
+                  {
+                    relationType: "SEQUEL",
+                    node: { id: 333, idMal: 444, format: "TV", episodes: 11, startDate: { year: 2026, month: 10, day: 13 } }
+                  }
+                ]
+              }
+            }
+          }
+        })
+    },
+    { match: "/stream/mal/444/1/sub", response: () => page(777) },
+    { match: "/stream/getSources", response: () => sources("https://cdn.example/anime/season2/master.m3u8") },
+    { match: "master.m3u8", response: () => new Response(master, { status: 200 }) }
+  ]);
+
+  try {
+    const streams = await getStreams(777001, "anime", 2, 1);
+    assert.equal(streams.length, 1);
+    assert.ok(mock.calls.some((call) => call.url.includes("/stream/mal/444/1/sub")));
+    assert.ok(!mock.calls.some((call) => call.url.includes("/stream/mal/111/1/")));
+  } finally {
+    mock.restore();
+  }
+});

@@ -28,6 +28,30 @@
 var REANIME_BASE = "https://reanime.cz";
 var ENCDEC_BASE = "https://enc-dec.app/api";
 var TMDB_BASE = "https://api.themoviedb.org/3";
+var ARM_API = "https://arm.haglund.dev/api/v2/ids";
+var ANIZIP_API = "https://api.ani.zip/mappings";
+// Anime catalogue ids point at one AniList/MAL/Kitsu cour while Reanime groups
+// the whole show behind a TMDB id. Map the id to TMDB so the watch pages can be
+// filtered and the exact cour can be picked.
+var ARM_SOURCES = {
+    kitsu: "kitsu",
+    mal: "myanimelist",
+    myanimelist: "myanimelist",
+    anilist: "anilist",
+    anidb: "anidb"
+};
+var ANIZIP_KEYS = {
+    kitsu: "kitsu_id",
+    mal: "mal_id",
+    myanimelist: "mal_id",
+    anilist: "anilist_id",
+    anidb: "anidb_id",
+    thetvdb: "thetvdb_id",
+    tvdb: "thetvdb_id",
+    imdb: "imdb_id",
+    tmdb: "themoviedb_id",
+    themoviedb: "themoviedb_id"
+};
 
 // Playlist relay (the /hls routes on the same Worker as the Reanime subtitle
 // addon). flixcloud names its AES key as a relative `key.bin`, which a player
@@ -162,12 +186,75 @@ async function getTmdbInfo(tmdbId, mediaType) {
     return { kind: kind, tmdbId: String(tmdbId), titles: titles, seasons: seasons };
 }
 
-/** Fold an IMDb/Kitsu id into a TMDB number the way the other providers do. */
+// Any anime catalogue id -> TMDB id + the ids of the exact entry it names.
+async function mapAnimeIds(source, value) {
+    var armSource = ARM_SOURCES[source];
+    if (armSource) {
+        try {
+            var arm = await getJson(
+                ARM_API + "?source=" + armSource + "&id=" + encodeURIComponent(value),
+                { Accept: "application/json" },
+                "ARM"
+            );
+            var armTmdb = arm && arm.themoviedb != null ? String(arm.themoviedb).split(",")[0].trim() : "";
+            if (isPositiveInt(armTmdb)) {
+                return {
+                    tmdb: armTmdb,
+                    anilist: toInt(arm.anilist, 0),
+                    mal: toInt(arm.myanimelist, 0),
+                    kitsu: toInt(arm.kitsu, 0)
+                };
+            }
+        } catch (e) {}
+    }
+    var zipKey = ANIZIP_KEYS[source];
+    if (!zipKey) return null;
+    try {
+        var zip = await getJson(
+            ANIZIP_API + "?" + zipKey + "=" + encodeURIComponent(value),
+            { Accept: "application/json" },
+            "ani.zip"
+        );
+        var mapped = zip && zip.mappings;
+        if (!mapped || !isPositiveInt(mapped.themoviedb_id)) return null;
+        return {
+            tmdb: String(mapped.themoviedb_id),
+            anilist: toInt(mapped.anilist_id, 0),
+            mal: toInt(mapped.mal_id, 0),
+            kitsu: toInt(mapped.kitsu_id, 0)
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+async function mappedTmdbInfo(source, value, mediaType, pin) {
+    var mapped = await mapAnimeIds(source, value);
+    if (!mapped) return null;
+    var info = await getTmdbInfo(mapped.tmdb, mediaType);
+    if (pin) {
+        info.sourceAnilist = mapped.anilist || (source === "anilist" ? toInt(value, 0) : 0);
+        info.sourceMal = mapped.mal || (source === "mal" || source === "myanimelist" ? toInt(value, 0) : 0);
+        info.sourceKitsu = mapped.kitsu || (source === "kitsu" ? toInt(value, 0) : 0);
+    }
+    return info;
+}
+
+/** Fold an IMDb/Kitsu/anime id into a TMDB number the way the other providers do. */
 async function resolveContent(contentId, mediaType) {
     var raw = String(contentId == null ? "" : contentId).trim();
 
-    var kitsu = raw.match(/^kitsu:(\d+)/);
+    var kitsu = raw.match(/^kitsu:(\d+)/i);
     if (kitsu) {
+        var mappedKitsu = null;
+        try {
+            mappedKitsu = await mappedTmdbInfo("kitsu", kitsu[1], mediaType, true);
+        } catch (e) {
+            console.error("[reanime] Kitsu TMDB mapping failed: " + (e && e.message));
+        }
+        if (mappedKitsu) return mappedKitsu;
+        // Fallback when both mappers are down: titles still find the page, and
+        // the Kitsu id pins the exact watch page among them.
         var body = await getJson(
             "https://kitsu.io/api/edge/anime/" + encodeURIComponent(kitsu[1]),
             { Accept: "application/vnd.api+json" },
@@ -181,22 +268,56 @@ async function resolveContent(contentId, mediaType) {
             titles: [t.en_jp, attrs.canonicalTitle, t.en].filter(function (v, i, a) {
                 return v && a.indexOf(v) === i;
             }),
-            seasons: []
+            seasons: [],
+            sourceAnilist: 0,
+            sourceMal: 0,
+            sourceKitsu: toInt(kitsu[1], 0)
         };
     }
 
     var imdb = raw.match(/^(tt\d+)/);
     if (imdb) {
-        var found = await tmdbJson("/find/" + encodeURIComponent(imdb[1]) + "?external_source=imdb_id");
-        var wantMovie = String(mediaType || "").toLowerCase() === "movie";
-        var tv = (found && found.tv_results) || [];
-        var movies = (found && found.movie_results) || [];
-        var pick = wantMovie ? movies[0] || tv[0] : tv[0] || movies[0];
-        if (!pick || !pick.id) throw new Error("No TMDB match for " + imdb[1]);
-        return await getTmdbInfo(String(pick.id), mediaType);
+        try {
+            var found = await tmdbJson("/find/" + encodeURIComponent(imdb[1]) + "?external_source=imdb_id");
+            var wantMovie = String(mediaType || "").toLowerCase() === "movie";
+            var tv = (found && found.tv_results) || [];
+            var movies = (found && found.movie_results) || [];
+            var pick = wantMovie ? movies[0] || tv[0] : tv[0] || movies[0];
+            if (pick && pick.id) return await getTmdbInfo(String(pick.id), mediaType);
+        } catch (e) {}
+        var mappedImdb = null;
+        try {
+            mappedImdb = await mappedTmdbInfo("imdb", imdb[1], mediaType, false);
+        } catch (e) {}
+        if (mappedImdb) return mappedImdb;
+        throw new Error("No TMDB match for " + imdb[1]);
     }
 
-    var tmdb = raw.match(/^(?:tmdb[\/:])?(\d+)$/);
+    var anime = raw.match(/^(kitsu|mal|myanimelist|anilist|anidb):(\d+)/i);
+    if (anime) {
+        var source = anime[1].toLowerCase();
+        if (source === "myanimelist") source = "mal";
+        var mappedAnime = null;
+        try {
+            mappedAnime = await mappedTmdbInfo(source, anime[2], mediaType, true);
+        } catch (e) {
+            console.error("[reanime] " + source + " TMDB mapping failed: " + (e && e.message));
+        }
+        if (mappedAnime) return mappedAnime;
+        throw new Error("No TMDB match for " + raw);
+    }
+
+    var tvdb = raw.match(/^(?:tvdb|thetvdb):(\d+)/i);
+    if (tvdb) {
+        var mappedTvdb = null;
+        try {
+            mappedTvdb = await mappedTmdbInfo("thetvdb", tvdb[1], mediaType, false);
+        } catch (e) {}
+        if (mappedTvdb) return mappedTvdb;
+        throw new Error("No TMDB match for " + raw);
+    }
+
+    var tmdb = raw.match(/^(?:tmdb[\/:])?(\d+)(?:[\/:]\d+)*$/);
     if (tmdb) return await getTmdbInfo(tmdb[1], mediaType);
 
     throw new Error("unsupported content id: " + raw);
@@ -286,14 +407,29 @@ async function watchInfo(slug) {
             tmdbId: num(/(?:themoviedb_id|"themoviedb_id")\s*:\s*(\d+)/),
             anilist: num(/(?:anilist_id|"anilist_id")\s*:\s*(\d+)/),
             mal: num(/(?:mal_id|"mal_id")\s*:\s*(\d+)/),
+            kitsuId: num(/(?:kitsu_id|"kitsu_id")\s*:\s*(\d+)/),
             season: tmdbSeason ? toInt(tmdbSeason[1], 0) : null,
             tvdbSeason: tvdbSeason ? toInt(tvdbSeason[1], 0) : 0,
             episodesTotal: num(/episodes_total\s*:\s*(\d+)/)
         };
     } catch (e) {
         console.error("[reanime] watchInfo error for " + slug + ": " + (e && e.message));
-        return { slug: slug, tmdbId: 0, anilist: 0, mal: 0, season: null, tvdbSeason: 0, episodesTotal: 0 };
+        return { slug: slug, tmdbId: 0, anilist: 0, mal: 0, kitsuId: 0, season: null, tvdbSeason: 0, episodesTotal: 0 };
     }
+}
+
+function sameSourceEntry(w, info) {
+    if (info.sourceKitsu && w.kitsuId && String(w.kitsuId) === String(info.sourceKitsu)) return true;
+    if (info.sourceAnilist && w.anilist && String(w.anilist) === String(info.sourceAnilist)) return true;
+    if (info.sourceMal && w.mal && String(w.mal) === String(info.sourceMal)) return true;
+    return false;
+}
+
+function tvdbOrder(a, b) {
+    var ka = a.w.tvdbSeason || a.w.season || 0;
+    var kb = b.w.tvdbSeason || b.w.season || 0;
+    if (ka !== kb) return ka - kb;
+    return a.order - b.order;
 }
 
 async function findEntry(info, season, episode, isMovie) {
@@ -329,8 +465,22 @@ async function findEntry(info, season, episode, isMovie) {
         matched.push({ w: w, order: n });
     }
 
+    // A Kitsu/MAL/AniList id names one cour, not a whole merged TMDB season.
+    // Pin the watch page whose own ids match it; without that page, never let
+    // a recommendation card supply a random anime.
+    var pinned = -1;
+    var hasSourceTarget = !!(info.sourceKitsu || info.sourceAnilist || info.sourceMal);
+    for (var pi = 0; pi < matched.length; pi++) {
+        if (sameSourceEntry(matched[pi].w, info)) {
+            pinned = pi;
+            break;
+        }
+    }
+    if (hasSourceTarget && pinned < 0) return [];
+
     if (isMovie) {
-        return matched.map(function (m) {
+        var moviePool = pinned >= 0 ? [matched[pinned]] : matched;
+        return moviePool.map(function (m) {
             var w = m.w;
             return { anilist: w.anilist, mal: w.mal, episode: 1, slug: w.slug, tmdb: w.tmdbId, season: w.season };
         });
@@ -338,6 +488,55 @@ async function findEntry(info, season, episode, isMovie) {
 
     var requestedSeason = toInt(season, 1);
     var requestedEpisode = toInt(episode, 1);
+
+    if (pinned >= 0) {
+        var pin = matched[pinned].w;
+        var pinTotal = toInt(pin.episodesTotal, 0);
+        // Combined-numbering catalogues can ask an earlier cour for an episode
+        // past its end (episode 14 of a 13-episode entry). Walk the following
+        // cours by TVDB order and subtract their episode counts.
+        if (pinTotal > 0 && requestedEpisode > pinTotal) {
+            var orderedPin = matched.filter(function (m) {
+                return m.w.season !== 0;
+            }).sort(tvdbOrder);
+            var start = -1;
+            for (var pj = 0; pj < orderedPin.length; pj++) {
+                if (orderedPin[pj].w.slug === pin.slug) {
+                    start = pj;
+                    break;
+                }
+            }
+            if (start >= 0) {
+                var remaining = requestedEpisode;
+                for (var pk = start; pk < orderedPin.length; pk++) {
+                    var ow = orderedPin[pk].w;
+                    var count = toInt(ow.episodesTotal, 0);
+                    if (!(count > 0)) continue;
+                    if (remaining <= count) {
+                        return [{
+                            anilist: ow.anilist,
+                            mal: ow.mal,
+                            episode: remaining,
+                            slug: ow.slug,
+                            tmdb: ow.tmdbId,
+                            season: ow.season
+                        }];
+                    }
+                    remaining -= count;
+                }
+                return [];
+            }
+        }
+        return [{
+            anilist: pin.anilist,
+            mal: pin.mal,
+            episode: requestedEpisode,
+            slug: pin.slug,
+            tmdb: pin.tmdbId,
+            season: pin.season
+        }];
+    }
+
     var exact = [];
     var whole = [];
     for (var j = 0; j < matched.length; j++) {
@@ -362,12 +561,7 @@ async function findEntry(info, season, episode, isMovie) {
         if (merged) {
             var ordered = matched.filter(function (m) {
                 return m.w.season !== 0;
-            }).sort(function (a, b) {
-                var ka = a.w.tvdbSeason || a.w.season || 0;
-                var kb = b.w.tvdbSeason || b.w.season || 0;
-                if (ka !== kb) return ka - kb;
-                return a.order - b.order;
-            });
+            }).sort(tvdbOrder);
             var offset = 0;
             for (var o = 0; o < ordered.length; o++) {
                 var ow = ordered[o].w;

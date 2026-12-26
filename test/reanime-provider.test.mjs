@@ -89,3 +89,76 @@ test("Reanime never falls back to another show's watch page for an episode", asy
     else globalThis.TMDB_API_KEY = originalKey;
   }
 });
+
+// Chitose Is in the Ramune Bottle is one TMDB show with two Reanime pages:
+// the 13-episode first cour (AniList 180082 / MAL 59517) and its 11-episode
+// sequel (AniList 198727 / MAL 62484). Episode 14 must use the sequel's
+// episode 1, not the first cour's missing episode 14.
+test("Reanime maps Chitose episode 14 onto the sequel cour's episode 1", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = globalThis.TMDB_API_KEY;
+  const calls = [];
+  const firstPage =
+    'data:{anime:{anilist_id:180082,mal_id:59517,themoviedb_id:261343,external_seasons:{tmdb:1,tvdb:1},episodes_total:13}}';
+  const sequelPage =
+    'data:{anime:{anilist_id:198727,mal_id:62484,themoviedb_id:261343,external_seasons:{tmdb:1,tvdb:2},episodes_total:11}}';
+  const searchHtml = [
+    '<a href="/anime/chitose-is-in-the-ramune-bottle-srqbz3">first</a>',
+    '<a href="/anime/chitose-is-in-the-ramune-bottle-2nd-cour-dndaym">sequel</a>'
+  ].join("");
+
+  globalThis.TMDB_API_KEY = "test-key";
+  globalThis.fetch = async (url, options) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.includes("api.themoviedb.org/3/tv/261343?")) {
+      return response({
+        name: "Chitose Is in the Ramune Bottle",
+        original_name: "Chitose Is in the Ramune Bottle",
+        original_language: "ja",
+        seasons: [{ season_number: 1, episode_count: 25 }]
+      }, true);
+    }
+    if (href.includes("api.themoviedb.org/3/tv/261343/alternative_titles")) return response({ results: [] }, true);
+    if (href.includes("reanime.cz/search?q=")) return response(searchHtml, false);
+    if (href.includes("reanime.cz/watch/chitose-is-in-the-ramune-bottle-srqbz3")) return response(firstPage, false);
+    if (href.includes("reanime.cz/watch/chitose-is-in-the-ramune-bottle-2nd-cour-dndaym")) return response(sequelPage, false);
+    if (href.includes("reanime.cz/api/flix/198727/1?mal=62484")) {
+      return response({ success: true, servers: [{ serverName: "HD-1", dataType: "sub", dataLink: "https://flixcloud.cc/e/chitose?v=1" }] }, true);
+    }
+    if (href.includes("reanime.cz/api/flix/")) throw new Error("wrong Reanime episode: " + href);
+    if (href === "https://flixcloud.cc/e/chitose?v=1") {
+      return response('data: [null,null,{type:"data",data:{url:"chitose",subtitles:[]}}]', false);
+    }
+    if (href.includes("enc-dec.app/api/dec-flixcloud?type=token")) {
+      return response({ status: 200, result: { token: "tok-chitose", context: { w_payload: "wp-chitose" } } }, true);
+    }
+    if (href.includes("flixcloud.cc/api/m3u8/")) return response({ ok: true }, true);
+    if (href.includes("enc-dec.app/api/dec-flixcloud?type=stream")) {
+      return response({ status: 200, result: { stream: "https://master/chitose", context: { w_payload: "wp-chitose" } } }, true);
+    }
+    if (href.includes("enc-dec.app/api/parse-flixcloud")) {
+      const playlist = [
+        "#EXTM3U",
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="jpn",NAME="Native",DEFAULT=YES,AUTOSELECT=YES,URI="https://chitose.example/audio.m3u8"',
+        "#EXT-X-STREAM-INF:BANDWIDTH=5184,RESOLUTION=1920x1080,AUDIO=\"audio\"",
+        "https://chitose.example/video.m3u8"
+      ].join("\n");
+      return response(playlist, false);
+    }
+    throw new Error("unexpected fetch: " + href);
+  };
+
+  try {
+    const reanime = require("../providers/reanime.js");
+    const streams = await reanime.getStreams(261343, "anime", 1, 14);
+    assert.equal(streams.length, 1);
+    assert.ok(streams[0].url.includes("chitose.example"), "must play the sequel cour's source");
+    assert.ok(calls.some((href) => href.includes("/api/flix/198727/1?mal=62484")));
+    assert.ok(!calls.some((href) => href.includes("/api/flix/180082/14")));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete globalThis.TMDB_API_KEY;
+    else globalThis.TMDB_API_KEY = originalKey;
+  }
+});

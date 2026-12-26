@@ -28,6 +28,8 @@ var ANILIST_API = "https://graphql.anilist.co";
 var TMDB_KEY = "1865f43a0549ca50d341dd9ab8b29f49";
 // AniList formats that TMDB keeps in a show's season 0.
 var SPECIAL_FORMATS = { SPECIAL: true, TV_SPECIAL: true, OVA: true, ONA: true };
+// AniList entries that continue a show's episode numbering in a later cour.
+var CONTINUATION_FORMATS = { TV: true, TV_SHORT: true, ONA: true };
 
 // MegaPlay's fixed source-encryption key/iv, zero-padded to the AES sizes.
 var SOURCE_ENC_KEY = "i?LMTAx0Q6,:}50U";
@@ -77,8 +79,9 @@ function episodeFromVideoId(rawId) {
   return match ? Number(match[1]) : 0;
 }
 
-// A MyAnimeList id from ARM, then ani.zip. "" when neither maps the id.
-async function mapAnime(source, value) {
+// A MyAnimeList id from ARM, then ani.zip. ani.zip also carries the entry's
+// episode count, so an episode past it can be mapped onto the next cour.
+async function mapAnimeEntry(source, value) {
   var armSource = ARM_SOURCES[source];
   if (armSource) {
     try {
@@ -86,18 +89,35 @@ async function mapAnime(source, value) {
         ARM_API + "?source=" + armSource + "&id=" + encodeURIComponent(value),
         { Accept: "application/json" }
       );
-      if (arm && isPositiveInt(arm.myanimelist)) return String(arm.myanimelist);
+      if (arm && isPositiveInt(arm.myanimelist)) {
+        return {
+          mal: String(arm.myanimelist),
+          anilist: isPositiveInt(arm.anilist) ? String(arm.anilist) : "",
+          episodeCount: 0
+        };
+      }
     } catch (e) {}
   }
   var zipKey = ANIZIP_KEYS[source];
-  if (!zipKey) return "";
+  if (!zipKey) return null;
   try {
     var zip = await requestJson(ANIZIP_API + "?" + zipKey + "=" + encodeURIComponent(value), { Accept: "application/json" });
     var mapped = zip && zip.mappings;
-    return mapped && isPositiveInt(mapped.mal_id) ? String(mapped.mal_id) : "";
+    if (!mapped || !isPositiveInt(mapped.mal_id)) return null;
+    return {
+      mal: String(mapped.mal_id),
+      anilist: isPositiveInt(mapped.anilist_id) ? String(mapped.anilist_id) : "",
+      episodeCount: isPositiveInt(zip.episodeCount) && Number(zip.episodeCount) > 0 ? Number(zip.episodeCount) : 0
+    };
   } catch (e) {
-    return "";
+    return null;
   }
+}
+
+// A MyAnimeList id from ARM, then ani.zip. "" when neither maps the id.
+async function mapAnime(source, value) {
+  var entry = await mapAnimeEntry(source, value);
+  return entry ? entry.mal : "";
 }
 
 // Any id Nuvio can pass -> { source, value }. Sources: tmdb, thetvdb, imdb,
@@ -124,18 +144,18 @@ function parseAnyId(rawId) {
   return tt ? { source: "imdb", value: tt[1] } : null;
 }
 
-// Any id -> a MyAnimeList id. Anime sources map through ARM then ani.zip;
-// TMDB/TVDB/IMDb through ani.zip; a MAL id is used directly. A bare TMDB id
+// Any id -> a mapped anime entry. A MAL id is used directly; anime sources map
+// through ARM then ani.zip; TMDB/TVDB/IMDb through ani.zip. A bare TMDB id
 // only maps for a series request, so a plain movie spends no request.
-async function resolveMalId(rawId, allowTmdb) {
+async function resolveMalEntry(rawId, allowTmdb) {
   var parsed = parseAnyId(rawId);
-  if (!parsed) return "";
+  if (!parsed) return null;
   var source = parsed.source;
   var value = parsed.value;
-  if (source === "mal") return value;
-  if (source === "tmdb" && !allowTmdb && !/^tmdb[:/]/i.test(String(rawId == null ? "" : rawId).trim())) return "";
-  if (!ARM_SOURCES[source] && !ANIZIP_KEYS[source]) return "";
-  return await mapAnime(source, value);
+  if (source === "mal") return { mal: value, anilist: "", episodeCount: 0 };
+  if (source === "tmdb" && !allowTmdb && !/^tmdb[:/]/i.test(String(rawId == null ? "" : rawId).trim())) return null;
+  if (!ARM_SOURCES[source] && !ANIZIP_KEYS[source]) return null;
+  return await mapAnimeEntry(source, value);
 }
 
 async function tmdbJson(path) {
@@ -199,20 +219,123 @@ function dateKey(date) {
   return date.year + "-" + pad2(date.month) + "-" + pad2(date.day);
 }
 
-async function anilistRelations(anilistId) {
+async function anilistMedia(variable, value) {
+  var variables = {};
+  variables[variable] = Number(value);
   var response = await fetch(ANILIST_API, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
       query:
-        "query($id:Int){Media(id:$id,type:ANIME){relations{edges{relationType node{id format episodes startDate{year month day}}}}}}",
-      variables: { id: Number(anilistId) }
+        "query($" + variable + ":Int){Media(" + variable + ":$" + variable + ",type:ANIME){id idMal format episodes relations{edges{relationType node{id idMal format episodes startDate{year month day}}}}}}",
+      variables: variables
     })
   });
-  if (!response.ok) return [];
+  if (!response.ok) return null;
   var body = JSON.parse(await response.text());
-  var edges = body && body.data && body.data.Media && body.data.Media.relations && body.data.Media.relations.edges;
-  return Array.isArray(edges) ? edges : [];
+  return body && body.data && body.data.Media ? body.data.Media : null;
+}
+
+async function anilistRelations(anilistId) {
+  try {
+    var media = await anilistMedia("id", anilistId);
+    var edges = media && media.relations && media.relations.edges;
+    return Array.isArray(edges) ? edges : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function startDateKey(date) {
+  if (!date || !date.year) return "9999-99-99";
+  return date.year + "-" + pad2(date.month) + "-" + pad2(date.day);
+}
+
+function nextSequel(media) {
+  var edges = media && media.relations && media.relations.edges;
+  if (!Array.isArray(edges)) return null;
+  var candidates = [];
+  edges.forEach(function (edge) {
+    var node = edge && edge.node;
+    if (!edge || String(edge.relationType || "").toUpperCase() !== "SEQUEL") return;
+    if (!node || !CONTINUATION_FORMATS[String(node.format || "").toUpperCase()]) return;
+    if (!(Number(node.episodes) > 0)) return;
+    candidates.push(node);
+  });
+  candidates.sort(function (a, b) {
+    var ka = startDateKey(a.startDate);
+    var kb = startDateKey(b.startDate);
+    if (ka !== kb) return ka < kb ? -1 : 1;
+    return Number(a.id || 0) - Number(b.id || 0);
+  });
+  return candidates[0] || null;
+}
+
+// Split-cour shows are separate AniList/MAL entries behind one TMDB show id.
+// Walk AniList SEQUEL relations while the requested episode is past the
+// current entry, returning the sequel's MAL id and its local episode.
+async function sequelPosition(entry, absoluteEpisode) {
+  if (!entry || !(absoluteEpisode > 1)) return null;
+  try {
+    var remaining = 0;
+    var anilist = entry.anilist || "";
+    var mal = entry.mal || "";
+    var media = null;
+    var count = entry.episodeCount || 0;
+    if (!(count > 0)) {
+      // ARM and bare MAL ids carry no episode count, so read it from AniList
+      // before deciding whether this episode belongs to a later cour.
+      if (!anilist && !mal) return null;
+      media = anilist ? await anilistMedia("id", anilist) : await anilistMedia("idMal", mal);
+      if (!media) return null;
+      count = Number(media.episodes) || 0;
+    }
+    if (!(count > 0) || !(absoluteEpisode > count)) return null;
+    remaining = absoluteEpisode - count;
+    var seen = {};
+    for (var step = 0; step < 8; step++) {
+      if (!anilist && !mal) return null;
+      var key = anilist ? "a" + anilist : "m" + mal;
+      if (seen[key]) return null;
+      seen[key] = true;
+      if (!media) {
+        media = anilist ? await anilistMedia("id", anilist) : await anilistMedia("idMal", mal);
+      }
+      if (!media) return null;
+      var next = nextSequel(media);
+      if (!next) return null;
+      var nextCount = Number(next.episodes);
+      if (!(nextCount > 0)) return null;
+      var nextMal = isPositiveInt(next.idMal) ? String(next.idMal) : "";
+      if (!nextMal && isPositiveInt(next.id)) nextMal = await mapAnime("anilist", String(next.id));
+      if (!nextMal) return null;
+      if (remaining <= nextCount) return { mal: nextMal, episode: remaining };
+      remaining -= nextCount;
+      anilist = isPositiveInt(next.id) ? String(next.id) : "";
+      mal = nextMal;
+      media = null;
+    }
+  } catch (e) {}
+  return null;
+}
+
+// TMDB splits some shows into seasons while AniList numbers the same run in
+// one entry, so a later season needs the earlier seasons' episode offset.
+async function tmdbSeasonOffset(tmdbId, season) {
+  if (!(season > 1) || !isPositiveInt(tmdbId)) return 0;
+  try {
+    var show = await tmdbJson("/3/tv/" + encodeURIComponent(tmdbId));
+    var seasons = (show && show.seasons) || [];
+    var offset = 0;
+    for (var i = 0; i < seasons.length; i++) {
+      var row = seasons[i] || {};
+      var number = Number(row.season_number);
+      if (number >= 1 && number < season) offset += Number(row.episode_count) || 0;
+    }
+    return offset;
+  } catch (e) {
+    return 0;
+  }
 }
 
 // TMDB keeps specials inside the parent show as season 0, while AniList gives
@@ -430,6 +553,7 @@ async function getStreams(rawId, mediaType, season, episode) {
   try {
     var malId = "";
     var specialEpisode = 0;
+    var entry = null;
     // Season 0 is a special. MegaPlay keeps each special as its own MAL entry,
     // so the parent show's MAL id would return episode 1 of the series.
     if (isPositiveInt(season) && Number(season) === 0) {
@@ -447,11 +571,12 @@ async function getStreams(rawId, mediaType, season, episode) {
       var allowTmdb = mediaType === "anime" ||
         (isPositiveInt(episode) && Number(episode) > 0 &&
           ((isPositiveInt(season) && Number(season) > 0) || season == null));
-      malId = await resolveMalId(rawId, allowTmdb);
-      if (!malId) {
+      entry = await resolveMalEntry(rawId, allowTmdb);
+      if (!entry || !entry.mal) {
         log("not an anime id: " + rawId);
         return [];
       }
+      malId = entry.mal;
     }
 
     // A Chinese anime (donghua) gets its English dub instead of Japanese. The
@@ -463,9 +588,28 @@ async function getStreams(rawId, mediaType, season, episode) {
       : mediaType === "anime" ? await tmdbIdOf(rawId) : "";
     var isChinese = isPositiveInt(chineseTmdb) && await tmdbIsChinese(chineseTmdb, mediaType);
 
-    var episodeNumber = specialEpisode || episodeFromVideoId(rawId);
+    var rawEpisode = episodeFromVideoId(rawId);
+    var episodeNumber = specialEpisode || rawEpisode;
     if (!episodeNumber && isPositiveInt(episode) && Number(episode) > 0) episodeNumber = Number(episode);
     if (!episodeNumber) episodeNumber = 1;
+
+    // TMDB keeps split-cour anime in one season while AniList/MAL split them
+    // into separate entries. Move an episode past the mapped entry onto the
+    // next SEQUEL entry, so episode 14 of a 13-episode first cour resolves to
+    // episode 1 of the second cour instead of a missing file.
+    if (entry) {
+      var absoluteEpisode = episodeNumber;
+      if (!rawEpisode && parsedId && parsedId.source === "tmdb" &&
+          isPositiveInt(season) && Number(season) > 1 &&
+          isPositiveInt(episode) && Number(episode) > 0) {
+        absoluteEpisode = episodeNumber + await tmdbSeasonOffset(parsedId.value, Number(season));
+      }
+      var mapped = await sequelPosition(entry, absoluteEpisode);
+      if (mapped) {
+        malId = mapped.mal;
+        episodeNumber = mapped.episode;
+      }
+    }
 
     var dubbed = isChinese;
     var page = await request(MEGAPLAY_ORIGIN + "/stream/mal/" + malId + "/" + episodeNumber + (dubbed ? "/dub" : "/sub"), API_HEADERS);

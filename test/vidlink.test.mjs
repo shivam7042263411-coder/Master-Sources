@@ -720,3 +720,26 @@ test("leaves an anime id that maps to a TMDB special empty", async () => {
     mock.restore();
   }
 });
+
+// VidLink's API currently has only 360p/480p for Chitose Is in the Ramune
+// Bottle. The best-available rule must still return 480p instead of dropping
+// the episode as "no sources".
+test("returns 480p when an anime episode only has SD qualities", async () => {
+  const mock = mockFetch([
+    { match: "/3/tv/261343", response: () => json({ original_language: "ja" }) },
+    enc,
+    {
+      match: "/tv/HASH123/1/14",
+      response: () =>
+        json(payload({ 360: quality("https://cdn/360.mp4"), 480: quality("https://cdn/480.mp4") }))
+    }
+  ]);
+
+  try {
+    const streams = await getStreams(261343, "anime", 1, 14);
+    assert.deepEqual(streams.map((s) => s.quality), ["480p"]);
+    assert.equal(streams[0].url, "https://cdn/480.mp4");
+  } finally {
+    mock.restore();
+  }
+});
