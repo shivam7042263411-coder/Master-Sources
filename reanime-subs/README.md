@@ -52,6 +52,16 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 4. Returns every working English `.ass`/`.ssa` track, full-dialogue tracks first (Reanime's `default:true` track ahead of the rest), then standalone partial ASS/SSA tracks and full English `.srt` tracks converted to ASS with the same fixed style. Matching signs/songs/forced/honorific companion tracks are merged into their release's full track (duplicate cues are skipped) so one track carries dialogue + signs + honorifics; a partial track is only listed alone when no full track can take it. Files that return 404/410 on every subtitle host are dropped so selecting a track always finds subtitles. `.sup`, other languages, and non-dialogue `.srt` tracks are not served.
 5. Serves each file through `/sub/<encoded>.ass` (Reanime) or `/subdl/<id>.ass` (SubDL), which rewrite its geometry so every stream looks identical (see below).
 
+## Auto-select subtitles in Nuvio
+
+Nuvio decides which subtitle track is selected when an episode opens; the Stremio subtitle protocol has no "force/default" flag, and Nuvio ignores extra fields on a returned track. For the addon's English full track to load automatically:
+
+1. **Settings → Playback → Subtitles → Preferred Language → English** (not `None`). Nuvio Mobile defaults this to `None`, which disables automatic selection.
+2. Turn **Use Forced Subtitles OFF**. When this is on and the audio language matches the preferred subtitle language, Nuvio auto-selects only tracks marked as forced and otherwise selects nothing. This addon merges forced/sign tracks into the full dialogue track, so it intentionally has no forced-only track; manual selection still works.
+3. Leave **Customize ASS/SSA styling OFF** so the embedded fixed style is used (see below).
+
+Once a subtitle is selected (automatically or manually), Nuvio remembers the preference per show and restores it on later episodes and seasons.
+
 TMDB shows put every anime season behind one show id, while Reanime keys each season separately. TMDB and TVDB requests map show + season + episode through the anime-lists season table to an AniDB id, then ani.zip to AniList — ani.zip's TMDB lookup can otherwise pick a sibling entry sharing that id (Black Clover's TMDB id points at its OVA). The table's `episode_offset` also handles split cours that TMDB or IMDb merge into one season (episode 14 after a 13-episode part maps to part 2, episode 1) and TVDB seasons that split them. When the table has no unique row, seasons above 1 are walked through Kitsu's sequel relations (AniList blocks Workers' egress with a 403). Combined-numbering ids (IMDb, some Kitsu/MAL entries) whose requested episode passes the current entry's episode count are walked to the sequel one by one. If the season cannot be resolved, nothing is returned rather than another season's subtitles, which would play at the wrong episode.
 
 ## Fixed size, position, font and style
