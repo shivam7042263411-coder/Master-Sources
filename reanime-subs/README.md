@@ -12,9 +12,9 @@ Deploy the folder to a free serverless host. The code is a standard `fetch` hand
 
 ### Cloudflare Workers (recommended, free, permanent URL)
 
-1. The repo is already on GitHub (`shivam7042263411-coder/nuvio-vidnest`).
+1. The repo is already on GitHub (`shivam7042263411-coder/Master-Sources`).
 2. Cloudflare dashboard → **Workers & Pages** → **Create** → **Workers** → **Connect to Git**.
-3. Select the `nuvio-vidnest` repo.
+3. Select the `Master-Sources` repo.
 4. Set **Root directory** to `reanime-subs`.
 5. Leave the build command empty; set the deploy command to `npx wrangler deploy`.
 6. Deploy. The URL is `https://reanime-subs.<your-subdomain>.workers.dev`.
