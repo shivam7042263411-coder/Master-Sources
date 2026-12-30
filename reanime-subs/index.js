@@ -17,8 +17,7 @@ export function createServer() {
   return http.createServer(async (incoming, outgoing) => {
     const origin = "http://" + (incoming.headers.host || "localhost");
     const response = await handleRequest(
-      new Request(origin + incoming.url, { method: incoming.method, headers: incoming.headers }),
-      process.env
+      new Request(origin + incoming.url, { method: incoming.method, headers: incoming.headers })
     );
     outgoing.writeHead(response.status, Object.fromEntries(response.headers));
     outgoing.end(Buffer.from(await response.arrayBuffer()));

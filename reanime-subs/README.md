@@ -50,7 +50,7 @@ On a TV box pointing at your computer, use the computer's LAN IP, e.g. `http://1
 2. Maps it to an AniList id with [ani.zip](https://api.ani.zip) (ARM as fallback), because Reanime's player endpoint is keyed by AniList id. TMDB show seasons use the anime-lists season table first, then ani.zip by AniDB id.
 3. Asks Reanime: `GET /api/flix/<anilistId>/<episode>?mal=<malId>` and follows each `flixcloud.cc/e/<aid>` embed.
 4. Returns every working English `.ass`/`.ssa` track, full-dialogue tracks first (Reanime's `default:true` track ahead of the rest), then standalone partial ASS/SSA tracks and full English `.srt` tracks converted to ASS with the same fixed style. Matching signs/songs/forced/honorific companion tracks are merged into their release's full track (duplicate cues are skipped) so one track carries dialogue + signs + honorifics; a partial track is only listed alone when no full track can take it. Files that return 404/410 on every subtitle host are dropped so selecting a track always finds subtitles. `.sup`, other languages, and non-dialogue `.srt` tracks are not served.
-5. Serves each file through `/sub/<encoded>.ass` (Reanime) or `/subdl/<id>.ass` (SubDL), which rewrite its geometry so every stream looks identical (see below).
+5. Serves each file through `/sub/<encoded>.ass`, which rewrites its geometry so every stream looks identical (see below).
 
 ## Auto-select subtitles in Nuvio
 
@@ -158,7 +158,6 @@ Every track is labelled with where it came from:
 Reanime · English (Dialogue@Kaizoku)
 Reanime · English (Full Subtitles [9volt])
 Reanime · English (English Full Subs (Disney Restyled))
-SubDL · English (Jujutsu Kaisen - 01 [1080p])
 ```
 
 The part after `·` is the source's own track name, which usually names the group
@@ -166,39 +165,7 @@ that timed it (`Kaizoku`, `9volt`, `EMBER`) or the platform it was restyled from
 That matters in practice: a Disney-restyled track is timed to the English dub,
 a group track to the Japanese audio.
 
-Reanime tracks come first: they are the ones matched to Reanime's own video, so
-the player still auto-picks the track that lines up. SubDL tracks are user
-uploads from other releases and are listed after them.
-
-### SubDL
-
-Enabled by setting the `SUBDL_API_KEY` secret (free key from `subdl.com`). It is
-never committed or sent to the player: searches happen inside the Worker and the
-key stays in the request to SubDL.
-
-```
-npx wrangler secret put SUBDL_API_KEY
-```
-
-Only uploads whose name states `.ass`/`.ssa` are listed; `.srt` and unnamed
-`.zip` rows are skipped. That is a deliberate trade-off: `dl.subdl.com` allows
-about 50 downloads per 8 hours, so an upload is never downloaded just to find
-out what is inside. Season packs are skipped as well — unpacking "the first
-file" could be a different episode. The finished track is cached at the edge
-for 24 h, so replaying an episode does not spend another download. When the
-host does answer `429`, its `retry-after` is remembered and SubDL tracks are
-hidden until then instead of being listed and failing.
-
-`/subdl/<id>.ass` then downloads that upload, unpacks its first `.ass`/`.ssa`,
-and runs it through the same normalizer and font embedder as everything else.
-Both routes refuse a body that is not an ASS script (an HTML error page, a
-stale link), so the player is never handed a track that renders nothing. A
-dialogue-only upload with no `[Script Info]`/styles is repaired by supplying
-just those two sections; everything else is left as authored.
-
-Without the secret the source contributes nothing — no key, no extra request.
-
-Other archives were checked, not assumed:
+### Other archives checked
 
 | Candidate | Result |
 |---|---|
@@ -212,12 +179,12 @@ Other archives were checked, not assumed:
 | AnimePahe, HiAnime, AnimeKai | `.vtt` inside the stream, or behind a challenge |
 
 To add another source, write a resolver that returns `{ url, lang, label }`,
-prefix the label with the source name, and route its downloads through a Worker
-path like `/subdl/` so the key never reaches the player.
+prefix the label with the source name, and route its downloads through the
+Worker so no key reaches the player.
 
 ## Files
 
-- `core.js` — protocol logic, the fetch handler, the Reanime/SubDL sources and the subtitle-host allowlist
+- `core.js` — protocol logic, the fetch handler, the Reanime source and the subtitle-host allowlist
 - `normalize.js` — fixed dialogue geometry (position/size), signs untouched
 - `font.js` — the embedded dialogue font (Gandhi Sans)
 - `index.js` — Node adapter (`node:http`)
@@ -228,7 +195,5 @@ path like `/subdl/` so the key never reaches the player.
 
 - Reanime must carry the title. Nothing is returned for a show it does not host.
 - Only English tracks are returned. Reanime marks the canonical full track `default:true`; full-dialogue `.ass`/`.ssa` tracks are listed first, with matching signs/forced/honorific companions merged into them. Standalone partial tracks appear only when no full track can absorb them, and full English `.srt` tracks are converted to ASS.
-- SubDL uploads are `.ass`/`.ssa` only. Every matching upload for the episode is listed (up to the host's download quota when served).
-- SubDL rows named only `.zip` are not listed: checking them would cost one of the ~50 downloads per 8 hours that the host allows.
 - A small constant offset can still appear when Reanime's subtitle release differs from the video release you play (TV vs BluRay, different encode). Several English entries are returned when Reanime has them, so try the next one — the mismatched release is the cause, not the addon.
 - A multi-season show whose season is missing from the anime-lists table and is not chained by Kitsu sequel relations returns no tracks rather than another season's subtitles.
