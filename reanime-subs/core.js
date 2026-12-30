@@ -81,7 +81,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.17",
+  version: "1.1.18",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",
@@ -544,15 +544,6 @@ function mergeBasesFor(partial, bases) {
   return best.filter((entry) => entry.extra === fewestExtra).map((entry) => entry.base);
 }
 
-function shortHash(text) {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16);
-}
-
 // ---------------------------------------------------------------------------
 // SubDL — user-uploaded subtitles. Enabled by the SUBDL_API_KEY secret; without
 // it this source contributes nothing. Files arrive as a ZIP containing the .ass,
@@ -790,11 +781,17 @@ async function reanimeTracks(anilistId, malId, episode) {
     if (targets.length) mergedPartials.add(partial);
   }
 
-  const entries = [
-    ...fullAss.map((track) => ({ track, merge: merges.get(track) })),
-    ...partialAss.filter((track) => !mergedPartials.has(track)).map((track) => ({ track, merge: [] })),
-    ...srt.map((track) => ({ track, merge: merges.get(track) }))
-  ];
+  // Stable per-kind ids let Nuvio restore the user's chosen track on later
+  // episodes (NuvioTV matches addon preferences by addon name + id).
+  const entries = [];
+  const addEntries = (kind, tracks, mergeFor) => {
+    tracks.forEach((track, index) => {
+      entries.push({ id: "reanime-" + kind + "-" + index, track, merge: mergeFor(track) });
+    });
+  };
+  addEntries("full", fullAss, (track) => merges.get(track));
+  addEntries("partial", partialAss.filter((track) => !mergedPartials.has(track)), () => []);
+  addEntries("srt", srt, (track) => merges.get(track));
 
   // Only list tracks whose file still exists on at least one host. A 404/410
   // on every candidate means selecting it would just yield an empty subtitle;
@@ -807,7 +804,8 @@ async function reanimeTracks(anilistId, malId, episode) {
     }
   }));
 
-  return live.filter(Boolean).map(({ track, merge }) => ({
+  return live.filter(Boolean).map(({ id, track, merge }) => ({
+    id,
     url: track.url,
     merge: merge.map((extra) => extra.url),
     lang: languageCode(track.language),
@@ -883,7 +881,7 @@ export async function getSubtitles(mediaType, rawId, origin = "", env = {}) {
       url += "?" + params.toString();
     }
     return {
-      id: "reanime-" + shortHash(track.url),
+      id: track.id,
       // Served through this addon so normalizeAss() can fix position and size
       // before the player renders it.
       url,

@@ -191,6 +191,36 @@ test("resolves a kitsu episode, merging signs/forced into the full tracks", asyn
   }
 });
 
+test("keeps Reanime track ids stable across episodes so Nuvio restores the chosen track", async () => {
+  const ep2Tracks = [
+    { url: "https://fetch2.subtites4you.com/subtitles/xyz/xyz_eng_1.ass", language: "English (CR_English)", format: "ass", isDefault: true },
+    { url: "https://fetch2.subtites4you.com/subtitles/xyz/xyz.srt", language: "English (Other Dubtitle)", format: "srt", isDefault: false }
+  ];
+  const mock = mockFetch([
+    { match: "api.ani.zip", response: () => json({ mappings: { anilist_id: 5, mal_id: 5 } }) },
+    {
+      match: "reanime.cz/api/flix/5/1",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/ep1?v=1" }] })
+    },
+    {
+      match: "reanime.cz/api/flix/5/2",
+      response: () => json({ success: true, servers: [{ dataLink: "https://flixcloud.cc/e/ep2?v=1" }] })
+    },
+    { match: "flixcloud.cc/e/ep1", response: () => embed(ASS_TRACKS) },
+    { match: "flixcloud.cc/e/ep2", response: () => embed(ep2Tracks) }
+  ]);
+
+  try {
+    const ep1 = await getSubtitles("series", "mal:5:1", "https://addon.test");
+    const ep2 = await getSubtitles("series", "mal:5:2", "https://addon.test");
+    assert.deepEqual(ep1.map((track) => track.id), ["reanime-full-0", "reanime-srt-0"]);
+    assert.deepEqual(ep2.map((track) => track.id), ["reanime-full-0", "reanime-srt-0"]);
+    assert.notEqual(ep1[0].url, ep2[0].url);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("uses an AniList id directly, without a mapping hop", async () => {
   const mock = mockFetch([
     {
