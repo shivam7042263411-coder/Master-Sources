@@ -2,3 +2,5 @@
 
 # wrangler local state
 reanime-subs/.wrangler/
+sports-addon/.wrangler/
+sports-addon/data/

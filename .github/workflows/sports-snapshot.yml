@@ -1,0 +1,47 @@
+name: Sports addon snapshot
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "sports-addon/**"
+      - "test/sports-addon.test.mjs"
+      - ".github/workflows/sports-snapshot.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sports-snapshot
+  cancel-in-progress: true
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install yt-dlp
+        run: python3 -m pip install --quiet --break-system-packages yt-dlp || python3 -m pip install --quiet yt-dlp
+      - name: Test addon
+        run: node --test test/sports-addon.test.mjs
+      - name: Build snapshot
+        run: node sports-addon/build-snapshot.js
+      - name: Publish snapshot branch
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/publish
+          cp sports-addon/data/snapshot.json /tmp/publish/snapshot.json
+          cd /tmp/publish
+          git init -q -b snapshot
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add snapshot.json
+          git commit -q -m "snapshot $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push --force "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" snapshot:snapshot

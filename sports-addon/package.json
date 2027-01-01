@@ -1,0 +1,17 @@
+{
+  "name": "sports-addon",
+  "version": "0.5.0",
+  "private": true,
+  "type": "module",
+  "description": "Stremio/Nuvio addon for Cricket, Formula 1 and Hindi live TV channels",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "snapshot": "node build-snapshot.js",
+    "test": "node --test ../test/sports-addon.test.mjs",
+    "deploy": "npx wrangler deploy"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
