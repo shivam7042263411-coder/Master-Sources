@@ -223,6 +223,58 @@ test("matches the dated single-episode post for the requested air date", async (
   }
 });
 
+test("prefers HubCloud's scripted pixeldrain link over its placeholder href", async () => {
+  const post = {
+    id: 106325,
+    title: { rendered: "Khatron Ke Khiladi S14 21st September 2024 720p 480p WEB-DL x264" },
+    link: "https://site10.ssrmovies.page/khatron-ke-khiladi-s14-21st-september-2024-720p-480p-web-dl-x264/",
+    categories: [2],
+    content: { rendered: '<a href="https://secure.linkszilla.top/view/kkk14-720">720p</a>' }
+  };
+  const mock = mockFetch([
+    {
+      match: "/3/tv/85518?",
+      response: () =>
+        json({
+          name: "Fear Factor: Khatron Ke Khiladi",
+          original_name: "Fear Factor: Khatron Ke Khiladi",
+          seasons: [{ season_number: 14, air_date: "2024-07-27" }]
+        })
+    },
+    { match: "/3/tv/85518/alternative_titles", response: () => json({ results: [] }) },
+    {
+      match: "/3/tv/85518/season/14",
+      response: () => json({ air_date: "2024-07-27", episodes: [{ episode_number: 16, air_date: "2024-09-21" }] })
+    },
+    { match: "/wp-json/wp/v2/posts?search=", response: () => json([post]) },
+    { match: "/wp-json/wp/v2/posts?include=106325", response: () => json([post]) },
+    {
+      match: "secure.linkszilla.top/view/kkk14-720",
+      response: () => html('<a href="https://hubcloud.mov/drive/kkk14">HubCloud</a>')
+    },
+    {
+      match: "hubcloud.mov/drive/kkk14",
+      response: () => html('<a href="https://gamerxyt.com/hubcloud.php?host=hubcloud&amp;id=kkk14&amp;token=t">Download</a>')
+    },
+    {
+      match: "gamerxyt.com/hubcloud.php",
+      response: () =>
+        html(
+          '<a id="pxl-1" href="https://pixeldrain.dev/u/placeholder">Download</a>' +
+            '<script>var pxl = "https://pixeldrain.dev/u/actualFile"; document.getElementById("pxl-1").href = pxl;</script>'
+        )
+    }
+  ]);
+
+  try {
+    const streams = await getStreams(85518, "tv", 14, 16);
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0].url, "https://pixeldrain.dev/api/file/actualFile");
+  } finally {
+    mock.restore();
+  }
+});
+
 test("rejects posts for a different season, air date or episode", async () => {
   const wrongDatePost = {
     id: 106324,

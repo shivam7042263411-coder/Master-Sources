@@ -15,7 +15,7 @@
  * TV sandbox has none of them, and the host enforces its own 60s deadline.
  */
 
-var SSR_HOSTS = ["https://site7.ssrmovies.page", "https://site6.ssrmovies.page"];
+var SSR_HOSTS = ["https://site10.ssrmovies.page", "https://site5.ssrmovies.page"];
 var SSR_BASE = SSR_HOSTS[0];
 
 var TMDB_KEY = "1865f43a0549ca50d341dd9ab8b29f49";
@@ -771,6 +771,10 @@ function directPixeldrain(url) {
 
 function directFromHubHtml(html) {
     var text = decodeEntities(html).replace(/\\\//g, "/").replace(/\\u0026/g, "&");
+    // HubCloud renders a placeholder pixeldrain href, then overwrites it from
+    // `var pxl = "..."`; reading the placeholder alone returns a dead file.
+    var pxl = text.match(/\b(?:var|let|const)\s+pxl\s*=\s*["'](https?:\/\/[^"']*pixeldrain\.(?:com|dev)\/u\/[A-Za-z0-9_-]+)["']/i);
+    if (pxl) return directPixeldrain(pxl[1]);
     var m = text.match(/https?:\/\/[a-z0-9.-]+\.r2\.cloudflarestorage\.com\/[^"'\s<>\\]+/i);
     if (m) return m[0].replace(/[),;]+$/, "");
     m = text.match(/https?:\/\/[^"'\s<>\\]*\.r2\.dev\/[^"'\s<>\\]+/i);
