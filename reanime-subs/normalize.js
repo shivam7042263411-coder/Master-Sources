@@ -163,6 +163,12 @@ function stripGeometry(text) {
   });
 }
 
+function assTimeSeconds(value) {
+  const match = /^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/.exec(String(value || "").trim());
+  if (!match) return null;
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number("0." + match[4]);
+}
+
 export function normalizeAss(text, geometry = GEOMETRY) {
   if (!text) return text;
   const resY = Number((/^PlayResY:\s*(\d+)/mi.exec(text) || [])[1]) || 1080;
@@ -170,6 +176,7 @@ export function normalizeAss(text, geometry = GEOMETRY) {
   const marginPx = Math.max(0, Math.round(geometry.marginRatio * resY));
 
   const lines = String(text).split(/\r?\n/);
+  const dialogueEvents = [];
   let section = "";
   let styleFormat = null;
   let eventFormat = null;
@@ -219,13 +226,37 @@ export function normalizeAss(text, geometry = GEOMETRY) {
         const marginLAt = format.findIndex((f) => f.trim().toLowerCase() === "marginl");
         const marginRAt = format.findIndex((f) => f.trim().toLowerCase() === "marginr");
         const marginVAt = format.findIndex((f) => f.trim().toLowerCase() === "marginv");
+        const startAt = format.findIndex((f) => f.trim().toLowerCase() === "start");
+        const endAt = format.findIndex((f) => f.trim().toLowerCase() === "end");
         if (marginLAt >= 0 && marginLAt < fields.length) fields[marginLAt] = "0";
         if (marginRAt >= 0 && marginRAt < fields.length) fields[marginRAt] = "0";
         if (marginVAt >= 0 && marginVAt < fields.length) fields[marginVAt] = String(marginPx);
-        lines[i] = "Dialogue: " + fields.slice(0, textAt).join(",") + "," + stripGeometry(body);
+        const prefix = "Dialogue: " + fields.slice(0, textAt).join(",") + ",";
+        const stripped = stripGeometry(body);
+        lines[i] = prefix + stripped;
+        const start = startAt >= 0 ? assTimeSeconds(fields[startAt]) : null;
+        const end = endAt >= 0 ? assTimeSeconds(fields[endAt]) : null;
+        if (start !== null && end !== null && end > start) {
+          dialogueEvents.push({ index: i, prefix, body: stripped, start, end });
+        }
       }
       continue;
     }
+  }
+
+  // Overlapping dialogue (two characters speaking at once) is split between
+  // the usual bottom line and the top of the screen so lines do not stack.
+  const active = { bottom: [], top: [] };
+  dialogueEvents.sort((a, b) => a.start - b.start || a.index - b.index);
+  for (const event of dialogueEvents) {
+    for (const lane of Object.values(active)) {
+      for (let i = lane.length - 1; i >= 0; i--) {
+        if (lane[i].end <= event.start) lane.splice(i, 1);
+      }
+    }
+    const lane = active.bottom.length === 0 ? "bottom" : active.top.length === 0 ? "top" : "bottom";
+    active[lane].push(event);
+    if (lane === "top") lines[event.index] = event.prefix + "{\\an8}" + event.body;
   }
   return lines.join("\n");
 }

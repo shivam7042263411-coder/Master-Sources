@@ -81,7 +81,7 @@ function allowedSubHost(hostname) {
 
 export const MANIFEST = {
   id: "cz.reanime.subtitles",
-  version: "1.1.19",
+  version: "1.1.20",
   name: "Reanime.cz Subtitles",
   description:
     "ASS/SSA subtitles from Reanime.cz for anime episodes. Resolves Kitsu, MAL, AniList, AniDB, TMDB, TVDB and IMDb ids to Reanime's catalogue.",

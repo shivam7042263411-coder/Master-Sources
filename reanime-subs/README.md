@@ -75,7 +75,7 @@ Releases bake their own resolution, font, size and per-line `\pos` into each `.a
 | Font | `Gandhi Sans` (embedded) | the face the releases are styled in |
 | Style | white, black outline 4, bold, no shadow | same as the releases |
 
-Per-line font, colour, border and shadow tags are stripped from dialogue so the fixed look wins; emphasis (`\b` / `\i`), karaoke timing and fades are kept. Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
+Per-line font, colour, border and shadow tags are stripped from dialogue so the fixed look wins; emphasis (`\b` / `\i`), karaoke timing and fades are kept. When dialogue cues overlap in time, the first stays bottom-centred and the overlapping cue moves to the top of the screen with the same fixed style and margin, so simultaneous speakers do not stack on each other. Signs, OP/ED and on-screen text are left untouched — they are pinned to picture elements. Drawings (`\p`) are also skipped.
 
 **The font ships with the track.** The source files only *name* `Gandhi Sans`; they do not carry it, so a device without it silently substituted another face. `font.js` embeds the real OTF in the `[Fonts]` section of every normalized file, in the same encoding Aegisub uses, so dialogue renders identically on a TV, a phone and a desktop. It adds ~140 KB to each track once, and the response is cached for 24h. The font licence allows redistribution and embedding. mpv/libass use embedded fonts by default (`--use-embedded-fonts`), and Nuvio leaves `sub-ass-override` at `no`, so nothing overrides the embedded style.
 

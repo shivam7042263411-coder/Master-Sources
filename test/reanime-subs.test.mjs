@@ -548,6 +548,39 @@ test("normalizes dialogue to a fixed size and bottom position, leaving signs alo
   assert.ok(edLine.includes("\\pos(480,200)"), "ED line keeps its own position");
 });
 
+test("overlapping dialogue puts one line at the bottom and the other at the top", () => {
+  const file = [
+    "[Script Info]",
+    "PlayResX: 1920",
+    "PlayResY: 1080",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Arial,72,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\pos(960,900)}First speaker",
+    "Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,Second speaker",
+    "Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,After overlap",
+    "Dialogue: 0,0:00:06.00,0:00:07.00,Default,,0,0,0,,{\\b1}Emphasis"
+  ].join("\n");
+  const out = normalizeAss(file).split("\n");
+  const first = out.find((line) => line.includes("First speaker"));
+  const second = out.find((line) => line.includes("Second speaker"));
+  const after = out.find((line) => line.includes("After overlap"));
+  const emphasis = out.find((line) => line.includes("Emphasis"));
+
+  assert.ok(!first.includes("\\an") && !first.includes("\\pos"), "first speaker stays at the bottom");
+  assert.ok(second.includes("{\\an8}Second speaker"), "overlapping speaker moves to the top");
+  assert.ok(second.includes(",0,0,60,,"), "top line keeps the fixed vertical margin");
+  assert.ok(!second.includes("\\pos"), "source position tag is still removed");
+  assert.ok(!after.includes("\\an"), "non-overlapping dialogue stays at the bottom");
+  assert.ok(!emphasis.includes("\\an") && emphasis.includes("\\b1"), "emphasis is preserved");
+  assert.match(
+    out.find((line) => line.startsWith("Style: Default,")),
+    /^Style: Default,Gandhi Sans,80,.*,0,0,60,1$/
+  );
+});
+
 test("hand-written style names: glued and misspelled signs stay signs", () => {
   // A real release (Undead Unluck) names its styles like this.
   assert.equal(isDialogueStyle("UU Subs"), true);
