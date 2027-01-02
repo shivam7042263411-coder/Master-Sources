@@ -48,7 +48,7 @@ async function fullracesProxy(url) {
       headers: { "content-type": "text/html; charset=utf-8" },
     });
   } catch (e) {
-    return new Response("upstream fetch failed", { status: 502 });
+    return new Response(`upstream fetch failed: ${e && e.message}`, { status: 502 });
   }
 }
 

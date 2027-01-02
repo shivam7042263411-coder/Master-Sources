@@ -92,7 +92,13 @@ async function fetchListingPage(page) {
     return await fetchText(url, { headers: { Referer: BASE + "/" }, timeoutMs: 12000 });
   } catch {
     // GitHub Actions runner IPs get 403 from fullraces.com; the deployed Worker relays the page.
-    return await fetchText(`${LISTING_PROXY}?page=${page}`, { timeoutMs: 20000 });
+    const res = await fetch(`${LISTING_PROXY}?page=${page}`, {
+      headers: { "User-Agent": UA },
+      signal: AbortSignal.timeout(20000),
+    });
+    const body = await res.text();
+    if (!res.ok) throw new Error(`FullRaces relay HTTP ${res.status}: ${body.slice(0, 160)}`);
+    return body;
   }
 }
 
