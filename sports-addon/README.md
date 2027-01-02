@@ -19,7 +19,7 @@ This repo is the single source of truth; there is no local server needed. Every 
 2. builds the catalog snapshot (`node sports-addon/build-snapshot.js`) with all scraped providers (Workers cannot fan out the hundreds of scrapes themselves),
 3. force-pushes the snapshot to the `snapshot` branch.
 
-The Worker (`worker.js`) fetches `snapshot.json` from that branch (cached 5 min in memory), but resolves `/stream/` requests live: direct HLS/MP4 for BCCI, IPL, FullRaces (ok.ru), live TV and Hindi TV; YouTube falls back to its external watch URL on Workers (direct 360p MP4 needs `yt-dlp` and runs on Node only). The workflow also runs every 15 minutes so Mux tokens and IPTV checks stay fresh.
+The Worker (`worker.js`) fetches `snapshot.json` from that branch (cached 5 min in memory), but resolves `/stream/` requests live: direct HLS/MP4 for BCCI, IPL, FullRaces (ok.ru), live TV and Hindi TV; YouTube falls back to its external watch URL on Workers (direct 360p MP4 needs `yt-dlp` and runs on Node only). The workflow also runs every 15 minutes so Mux tokens and IPTV checks stay fresh. Because `fullraces.com` blocks GitHub runner IPs, `fullraces.js` falls back to the Worker's `/proxy/fullraces?page=N` relay (validated to fullraces listing pages only) when the direct fetch fails, so new F1 replays appear in the snapshot automatically.
 
 Redeploy the Worker after changing code in `sports-addon/`:
 

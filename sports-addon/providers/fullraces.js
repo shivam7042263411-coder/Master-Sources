@@ -84,9 +84,16 @@ function maxListingPage(html) {
   return Math.min(max, MAX_LISTING_PAGES);
 }
 
-function fetchListingPage(page) {
+const LISTING_PROXY = "https://sports-addon.shivam7042263411.workers.dev/proxy/fullraces";
+
+async function fetchListingPage(page) {
   const url = page === 1 ? LISTING_URL : `${LISTING_URL}?page${page}`;
-  return fetchText(url, { headers: { Referer: BASE + "/" }, timeoutMs: 12000 });
+  try {
+    return await fetchText(url, { headers: { Referer: BASE + "/" }, timeoutMs: 12000 });
+  } catch {
+    // GitHub Actions runner IPs get 403 from fullraces.com; the deployed Worker relays the page.
+    return await fetchText(`${LISTING_PROXY}?page=${page}`, { timeoutMs: 20000 });
+  }
 }
 
 // The listing is paginated (~97 pages, one per ~10 replays) and covers every

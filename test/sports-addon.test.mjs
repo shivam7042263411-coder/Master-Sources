@@ -383,6 +383,24 @@ test("FullRaces follows ?pageN listing pages to cover all seasons", async () => 
   }
 });
 
+test("FullRaces falls back to the Worker relay when fullraces.com blocks the IP", async () => {
+  fullraces.resetCache();
+  const card =
+    '<div class="short_item block_elem"><div class="poster"><a href="/race-f1-2026-a"><img src="/race.jpg"></a></div><h3><a href="/race-f1-2026-a">RACE - F1 2026 - A Grand Prix</a></h3><div class="short_cat"><a href="/2026">Formula 1 2026</a></div><div class="short_descr"><p>December 6, 2026&nbsp;- A Grand Prix</p></div></div>';
+  const mock = mockFetch([
+    { match: "fullraces.com/f1-race-replays", response: new Response("Forbidden", { status: 403 }) },
+    { match: "workers.dev/proxy/fullraces?page=1", response: html(card) },
+  ]);
+  try {
+    const matches = await fullraces.getMatches();
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].sourceId, "https://fullraces.com/race-f1-2026-a");
+  } finally {
+    mock.restore();
+    fullraces.resetCache();
+  }
+});
+
 test("IPL provider lists highlights across every season", async () => {
   ipl.resetCache();
   const mock = mockFetch([
