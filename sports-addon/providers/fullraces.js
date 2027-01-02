@@ -84,22 +84,27 @@ function maxListingPage(html) {
   return Math.min(max, MAX_LISTING_PAGES);
 }
 
+const LISTING_MIRROR = "https://fullraces.ucoz.net/f1-race-replays";
 const LISTING_PROXY = "https://sports-addon.shivam7042263411.workers.dev/proxy/fullraces";
 
+function listingUrl(base, page) {
+  return page === 1 ? base : `${base}?page${page}`;
+}
+
 async function fetchListingPage(page) {
-  const url = page === 1 ? LISTING_URL : `${LISTING_URL}?page${page}`;
-  try {
-    return await fetchText(url, { headers: { Referer: BASE + "/" }, timeoutMs: 12000 });
-  } catch {
-    // GitHub Actions runner IPs get 403 from fullraces.com; the deployed Worker relays the page.
-    const res = await fetch(`${LISTING_PROXY}?page=${page}`, {
-      headers: { "User-Agent": UA },
-      signal: AbortSignal.timeout(20000),
-    });
-    const body = await res.text();
-    if (!res.ok) throw new Error(`FullRaces relay HTTP ${res.status}: ${body.slice(0, 160)}`);
-    return body;
+  for (const base of [LISTING_URL, LISTING_MIRROR]) {
+    try {
+      return await fetchText(listingUrl(base, page), { headers: { Referer: BASE + "/" }, timeoutMs: 12000 });
+    } catch {}
   }
+  // GitHub Actions runner IPs get 403 from fullraces.com; the deployed Worker relays the page.
+  const res = await fetch(`${LISTING_PROXY}?page=${page}`, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(20000),
+  });
+  const body = await res.text();
+  if (!res.ok) throw new Error(`FullRaces relay HTTP ${res.status}: ${body.slice(0, 160)}`);
+  return body;
 }
 
 // The listing is paginated (~97 pages, one per ~10 replays) and covers every
